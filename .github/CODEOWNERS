@@ -1,0 +1,5 @@
+# Copyright (c) 2024 Boston Dynamics AI Institute LLC. All rights reserved.
+
+# Default, top-level code owners as a catch all rule for paths not superceded
+# below. This includes all of the hidden files and paths from the root level.
+*       @farbod-farshidian @dbellicoso-bdai
