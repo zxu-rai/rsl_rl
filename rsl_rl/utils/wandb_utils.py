@@ -33,11 +33,12 @@ class WandbSummaryWriter(SummaryWriter):
             print("`WANDB_USERNAME` is not found! WandB will request your username in the interactive mode.")
 
         wandb.init(project=project, entity=entity)
-
-        # Change generated name to project-number format
-        wandb.run.name = project + wandb.run.name.split("-")[-1]
-        with open(os.path.join(log_dir, "wandb_info.json"), "w") as f:
-            json.dump({"wandb_run_id": wandb.run.id, "wandb_run_name": wandb.run.name}, f)
+        # check if wandb logging is active 
+        if wandb.run.name is not None:
+            # Change generated name to project-number format
+            wandb.run.name = project + wandb.run.name.split("-")[-1]
+            with open(os.path.join(log_dir, "wandb_info.json"), "w") as f:
+                json.dump({"wandb_run_id": wandb.run.id, "wandb_run_name": wandb.run.name}, f)
 
         self.name_map = {
             "Train/mean_reward/time": "Train/mean_reward_time",
