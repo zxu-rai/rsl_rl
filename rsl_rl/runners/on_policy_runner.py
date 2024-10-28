@@ -14,28 +14,43 @@ import rsl_rl
 from rsl_rl.algorithms import PPO
 from rsl_rl.env import VecEnv
 from rsl_rl.modules import ActorCritic, ActorCriticRecurrent, EmpiricalNormalization
-from rsl_rl.utils import store_code_state
+from rsl_rl.utils import ActorCriticModelCfg, FeedForwardNetworkCfg, store_code_state
 
 
 class OnPolicyRunner:
     """On-policy runner for training and evaluation."""
 
-    def __init__(self, env: VecEnv, train_cfg, log_dir=None, device="cpu"):
+    def __init__(
+        self, env: VecEnv, train_cfg, actor_critic_model: ActorCriticModelCfg | None = None, log_dir=None, device="cpu"
+    ):
         self.cfg = train_cfg
         self.alg_cfg = train_cfg["algorithm"]
         self.policy_cfg = train_cfg["policy"]
         self.device = device
         self.env = env
+        actor_critic_class = eval(self.policy_cfg.pop("class_name"))  # ActorCritic
         obs, extras = self.env.get_observations()
         num_obs = obs.shape[1]
         if "critic" in extras["observations"]:
             num_critic_obs = extras["observations"]["critic"].shape[1]
         else:
             num_critic_obs = num_obs
-        actor_critic_class = eval(self.policy_cfg.pop("class_name"))  # ActorCritic
-        actor_critic: ActorCritic | ActorCriticRecurrent = actor_critic_class(
-            num_obs, num_critic_obs, self.env.num_actions, **self.policy_cfg
-        ).to(self.device)
+        if actor_critic_model is not None:
+            actor_critic: ActorCritic = actor_critic_class(policy_config=actor_critic_model, **self.policy_cfg).to(
+                self.device
+            )
+        else:
+            network_config = FeedForwardNetworkCfg(
+                num_actor_obs=num_obs,
+                num_critic_obs=num_critic_obs,
+                num_actions=self.env.num_actions,
+                actor_hidden_dims=self.policy_cfg.get("actor_hidden_dims", [256, 256, 256]),
+                critic_hidden_dims=self.policy_cfg.get("critic_hidden_dims", [256, 256, 256]),
+                activation=self.policy_cfg.get("activation", "elu"),
+            )
+            actor_critic: ActorCritic | ActorCriticRecurrent = actor_critic_class(
+                network_config=network_config, **self.policy_cfg
+            ).to(self.device)
         alg_class = eval(self.alg_cfg.pop("class_name"))  # PPO
         self.alg: PPO = alg_class(actor_critic, device=self.device, **self.alg_cfg)
         self.num_steps_per_env = self.cfg["num_steps_per_env"]

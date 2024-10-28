@@ -6,8 +6,8 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from rsl_rl.modules.actor_critic import ActorCritic, get_activation
-from rsl_rl.utils import unpad_trajectories
+from rsl_rl.modules.actor_critic import ActorCritic
+from rsl_rl.utils import FeedForwardNetworkCfg, unpad_trajectories
 
 
 class ActorCriticRecurrent(ActorCritic):
@@ -15,12 +15,7 @@ class ActorCriticRecurrent(ActorCritic):
 
     def __init__(
         self,
-        num_actor_obs,
-        num_critic_obs,
-        num_actions,
-        actor_hidden_dims=[256, 256, 256],
-        critic_hidden_dims=[256, 256, 256],
-        activation="elu",
+        network_config: FeedForwardNetworkCfg | None = None,
         rnn_type="lstm",
         rnn_hidden_size=256,
         rnn_num_layers=1,
@@ -32,20 +27,19 @@ class ActorCriticRecurrent(ActorCritic):
                 "ActorCriticRecurrent.__init__ got unexpected arguments, which will be ignored: " + str(kwargs.keys()),
             )
 
+        self.memory_a = Memory(
+            network_config.num_actor_obs, type=rnn_type, num_layers=rnn_num_layers, hidden_size=rnn_hidden_size
+        )
+        self.memory_c = Memory(
+            network_config.num_critic_obs, type=rnn_type, num_layers=rnn_num_layers, hidden_size=rnn_hidden_size
+        )
+        network_config.num_actor_obs = rnn_hidden_size
+        network_config.num_critic_obs = rnn_hidden_size
+
         super().__init__(
-            num_actor_obs=rnn_hidden_size,
-            num_critic_obs=rnn_hidden_size,
-            num_actions=num_actions,
-            actor_hidden_dims=actor_hidden_dims,
-            critic_hidden_dims=critic_hidden_dims,
-            activation=activation,
+            network_config=network_config,
             init_noise_std=init_noise_std,
         )
-
-        activation = get_activation(activation)
-
-        self.memory_a = Memory(num_actor_obs, type=rnn_type, num_layers=rnn_num_layers, hidden_size=rnn_hidden_size)
-        self.memory_c = Memory(num_critic_obs, type=rnn_type, num_layers=rnn_num_layers, hidden_size=rnn_hidden_size)
 
         print(f"Actor RNN: {self.memory_a}")
         print(f"Critic RNN: {self.memory_c}")

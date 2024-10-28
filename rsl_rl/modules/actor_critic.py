@@ -8,54 +8,143 @@ import torch
 import torch.nn as nn
 from torch.distributions import Normal
 
+from rsl_rl.utils import ActorCriticModelCfg, FeedForwardNetworkCfg
+
 
 class ActorCritic(nn.Module):
     is_recurrent = False
 
     def __init__(
         self,
-        num_actor_obs,
-        num_critic_obs,
-        num_actions,
-        actor_hidden_dims=[256, 256, 256],
-        critic_hidden_dims=[256, 256, 256],
-        activation="elu",
+        policy_config: ActorCriticModelCfg | None = None,
+        network_config: FeedForwardNetworkCfg | None = None,
         init_noise_std=1.0,
         **kwargs,
     ):
+        """
+        Initializes the ActorCritic model, which can either take predefined actor and critic
+        networks through `policy_config` or dynamically construct them using parameters
+        provided in `network_config`.
+
+        Args:
+            policy_config (ActorCriticModelCfg, optional): A dictionary that contains prebuilt actor and critic
+                models. This can be used if you want to define custom actor and critic networks.
+                Example structure:
+                ```
+                policy_config = ActorCriticModelCfg(
+                    "actor_model": nn.Module,  # Prebuilt PyTorch actor model
+                    "critic_model": nn.Module  # Prebuilt PyTorch critic model
+                )
+                ```
+                - `actor_model` (nn.Module): A neural network module defining the actor.
+                - `critic_model` (nn.Module): A neural network module defining the critic.
+
+            network_config (NetworkCfg, optional): A dictionary specifying the configuration to
+                dynamically build the actor and critic networks from scratch. If `policy_config`
+                is not provided, this argument should be used. Example structure:
+                ```
+                network_config = NetworkCfg(
+                    'num_actor_obs': int,      # Number of observations for the actor
+                    'num_critic_obs': int,     # Number of observations for the critic
+                    'num_actions': int,        # Number of possible actions
+                    'actor_hidden_dims': list[int], # List of hidden layer sizes for the actor
+                    'critic_hidden_dims': list[int],# List of hidden layer sizes for the critic
+                    'activation': str          # Activation function for the networks
+                )
+                ```
+                - `num_actor_obs` (int): Number of observation features fed to the actor network.
+                - `num_critic_obs` (int): Number of observation features fed to the critic network.
+                - `num_actions` (int): Number of possible actions that the actor can choose from.
+                - `actor_hidden_dims` (list of int): Hidden layer dimensions for the actor network.
+                - `critic_hidden_dims` (list of int): Hidden layer dimensions for the critic network.
+                - `activation` (str): Name of the activation function to use (e.g., `'relu'`, `'elu'`).
+
+            init_noise_std (float, optional): Initial standard deviation for adding noise
+                to the action output (used in exploration). Defaults to 1.0.
+
+            **kwargs: Additional keyword arguments, which are currently ignored, but can be
+                passed for potential future extensions.
+
+        Notes:
+            - You must provide either `policy_config` or `network_config`, but not both.
+              If both are provided, an error will be raised.
+
+        Example Usage:
+            Using `policy_config`:
+            ```
+            actor_model = CustomActorModel()
+            critic_model = CustomCriticModel()
+            model = ActorCritic(policy_config={'actor_model': actor_model, 'critic_model': critic_model})
+            ```
+
+            Using `network_config`:
+            ```
+            network_config = NetworkCfg(
+                'num_actor_obs': 24,
+                'num_critic_obs': 24,
+                'num_actions': 4,
+                'actor_hidden_dims': [128, 64],
+                'critic_hidden_dims': [128, 64],
+                'activation': 'relu'
+            )
+            model = ActorCritic(network_config=network_config)
+            ```
+        """
         if kwargs:
             print(
                 "ActorCritic.__init__ got unexpected arguments, which will be ignored: "
                 + str([key for key in kwargs.keys()])
             )
+        if (network_config is None) and (policy_config is None):
+            raise ValueError("You must define either policy_config or network_config.")
+        if (network_config is not None) and (policy_config is not None):
+            raise ValueError("You cannot define both policy_config and network_config.")
+
         super().__init__()
-        activation = get_activation(activation)
 
-        mlp_input_dim_a = num_actor_obs
-        mlp_input_dim_c = num_critic_obs
-        # Policy
-        actor_layers = []
-        actor_layers.append(nn.Linear(mlp_input_dim_a, actor_hidden_dims[0]))
-        actor_layers.append(activation)
-        for layer_index in range(len(actor_hidden_dims)):
-            if layer_index == len(actor_hidden_dims) - 1:
-                actor_layers.append(nn.Linear(actor_hidden_dims[layer_index], num_actions))
-            else:
-                actor_layers.append(nn.Linear(actor_hidden_dims[layer_index], actor_hidden_dims[layer_index + 1]))
-                actor_layers.append(activation)
-        self.actor = nn.Sequential(*actor_layers)
+        # Extract policy-related configurations
+        if policy_config is not None:
+            self.actor = policy_config.actor_model
+            self.critic = policy_config.critic_model
+            num_actions = self.actor.output_dimension
+        else:
+            # Extract network-related configurations
+            num_actor_obs = network_config.num_actor_obs
+            num_critic_obs = network_config.num_critic_obs
+            num_actions = network_config.num_actions
+            actor_hidden_dims = network_config.actor_hidden_dims
+            critic_hidden_dims = network_config.critic_hidden_dims
+            activation = network_config.activation
 
-        # Value function
-        critic_layers = []
-        critic_layers.append(nn.Linear(mlp_input_dim_c, critic_hidden_dims[0]))
-        critic_layers.append(activation)
-        for layer_index in range(len(critic_hidden_dims)):
-            if layer_index == len(critic_hidden_dims) - 1:
-                critic_layers.append(nn.Linear(critic_hidden_dims[layer_index], 1))
-            else:
-                critic_layers.append(nn.Linear(critic_hidden_dims[layer_index], critic_hidden_dims[layer_index + 1]))
-                critic_layers.append(activation)
-        self.critic = nn.Sequential(*critic_layers)
+            activation = get_activation(activation)
+
+            mlp_input_dim_a = num_actor_obs
+            mlp_input_dim_c = num_critic_obs
+            # Policy
+            actor_layers = []
+            actor_layers.append(nn.Linear(mlp_input_dim_a, actor_hidden_dims[0]))
+            actor_layers.append(activation)
+            for layer_index in range(len(actor_hidden_dims)):
+                if layer_index == len(actor_hidden_dims) - 1:
+                    actor_layers.append(nn.Linear(actor_hidden_dims[layer_index], num_actions))
+                else:
+                    actor_layers.append(nn.Linear(actor_hidden_dims[layer_index], actor_hidden_dims[layer_index + 1]))
+                    actor_layers.append(activation)
+            self.actor = nn.Sequential(*actor_layers)
+
+            # Value function
+            critic_layers = []
+            critic_layers.append(nn.Linear(mlp_input_dim_c, critic_hidden_dims[0]))
+            critic_layers.append(activation)
+            for layer_index in range(len(critic_hidden_dims)):
+                if layer_index == len(critic_hidden_dims) - 1:
+                    critic_layers.append(nn.Linear(critic_hidden_dims[layer_index], 1))
+                else:
+                    critic_layers.append(
+                        nn.Linear(critic_hidden_dims[layer_index], critic_hidden_dims[layer_index + 1])
+                    )
+                    critic_layers.append(activation)
+            self.critic = nn.Sequential(*critic_layers)
 
         print(f"Actor MLP: {self.actor}")
         print(f"Critic MLP: {self.critic}")
