@@ -27,12 +27,9 @@ class ActorCriticRecurrent(ActorCritic):
                 "ActorCriticRecurrent.__init__ got unexpected arguments, which will be ignored: " + str(kwargs.keys()),
             )
 
-        self.memory_a = Memory(
-            network_config.num_actor_obs, type=rnn_type, num_layers=rnn_num_layers, hidden_size=rnn_hidden_size
-        )
-        self.memory_c = Memory(
-            network_config.num_critic_obs, type=rnn_type, num_layers=rnn_num_layers, hidden_size=rnn_hidden_size
-        )
+        num_actor_obs = network_config.num_actor_obs
+        num_critic_obs = network_config.num_critic_obs
+
         network_config.num_actor_obs = rnn_hidden_size
         network_config.num_critic_obs = rnn_hidden_size
 
@@ -40,6 +37,9 @@ class ActorCriticRecurrent(ActorCritic):
             network_config=network_config,
             init_noise_std=init_noise_std,
         )
+
+        self.memory_a = Memory(num_actor_obs, type=rnn_type, num_layers=rnn_num_layers, hidden_size=rnn_hidden_size)
+        self.memory_c = Memory(num_critic_obs, type=rnn_type, num_layers=rnn_num_layers, hidden_size=rnn_hidden_size)
 
         print(f"Actor RNN: {self.memory_a}")
         print(f"Critic RNN: {self.memory_c}")
@@ -88,4 +88,4 @@ class Memory(torch.nn.Module):
     def reset(self, dones=None):
         # When the RNN is an LSTM, self.hidden_states_a is a list with hidden_state and cell_state
         for hidden_state in self.hidden_states:
-            hidden_state[..., dones, :] = 0.0
+            hidden_state[..., dones.bool(), :] = 0.0
