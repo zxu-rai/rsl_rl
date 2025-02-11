@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import Callable
+
 import git
 import os
 import pathlib
@@ -84,3 +86,30 @@ def store_code_state(logdir, repositories) -> list:
         # add the file path to the list of files to be uploaded
         file_paths.append(diff_file_name)
     return file_paths
+
+
+def load_symmetry_function(symmetry_func: Callable | str | None) -> Callable | None:
+    """Import the function from the module if a string is provided.
+
+    Args:
+        symmetry_func: A callable function, a string representing the module and
+            function path (formatted as "module:function_path"), or None.
+
+    Returns:
+        The callable function if successful, None otherwise
+    """
+    if isinstance(symmetry_func, str):
+        try:
+            module_name, path = symmetry_func.split(":", 1)
+            module = __import__(module_name, fromlist=[path.split(".")[0]])
+            # resolve the nested attribute
+            obj = module
+            for part in path.split("."):
+                obj = getattr(obj, part)
+            return obj
+        except Exception as e:
+            raise ValueError(f"Error loading symmetry function: {symmetry_func}. {e}") from e
+    elif callable(symmetry_func):
+        return symmetry_func
+    else:
+        return None

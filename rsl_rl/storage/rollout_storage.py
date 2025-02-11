@@ -127,7 +127,7 @@ class RolloutStorage:
         trajectory_lengths = done_indices[1:] - done_indices[:-1]
         return trajectory_lengths.float().mean(), self.rewards.mean()
 
-    def mini_batch_generator(self, num_mini_batches, num_epochs=8):
+    def mini_batch_generator(self, num_mini_batches, num_epochs=8, symmetry_func=None):
         batch_size = self.num_envs * self.num_transitions_per_env
         mini_batch_size = batch_size // num_mini_batches
         indices = torch.randperm(num_mini_batches * mini_batch_size, requires_grad=False, device=self.device)
@@ -161,6 +161,20 @@ class RolloutStorage:
                 advantages_batch = advantages[batch_idx]
                 old_mu_batch = old_mu[batch_idx]
                 old_sigma_batch = old_sigma[batch_idx]
+
+                if symmetry_func is not None:
+                    obs_batch, actions_batch = symmetry_func(obs_batch, actions_batch)
+                    critic_observations_batch, _ = symmetry_func(critic_observations_batch, critic=True)
+                    obs_batch = obs_batch.flatten(0, 1)
+                    critic_observations_batch = critic_observations_batch.flatten(0, 1)
+                    actions_batch = actions_batch.flatten(0, 1)
+
+                    num_symmetries = int(actions_batch.size(0) / mini_batch_size)
+                    target_values_batch = target_values_batch.repeat(num_symmetries, 1)
+                    advantages_batch = advantages_batch.repeat(num_symmetries, 1)
+                    returns_batch = returns_batch.repeat(num_symmetries, 1)
+                    old_actions_log_prob_batch = old_actions_log_prob_batch.repeat(num_symmetries, 1)
+
                 yield obs_batch, critic_observations_batch, actions_batch, target_values_batch, advantages_batch, returns_batch, old_actions_log_prob_batch, old_mu_batch, old_sigma_batch, (
                     None,
                     None,

@@ -9,6 +9,7 @@ import torch.optim as optim
 
 from rsl_rl.modules import ActorCritic
 from rsl_rl.storage import RolloutStorage
+from rsl_rl.utils import load_symmetry_function
 
 
 class PPO:
@@ -30,6 +31,7 @@ class PPO:
         schedule="fixed",
         desired_kl=0.01,
         device="cpu",
+        symmetry_augmentation_func=None,
     ):
         self.device = device
 
@@ -54,6 +56,9 @@ class PPO:
         self.lam = lam
         self.max_grad_norm = max_grad_norm
         self.use_clipped_value_loss = use_clipped_value_loss
+
+        # symmetry augmentation
+        self.symmetry_func = load_symmetry_function(symmetry_augmentation_func)
 
     def init_storage(self, num_envs, num_transitions_per_env, actor_obs_shape, critic_obs_shape, action_shape):
         self.storage = RolloutStorage(
@@ -101,10 +106,11 @@ class PPO:
     def update(self):
         mean_value_loss = 0
         mean_surrogate_loss = 0
+        mean_symmetry_loss = 0
         if self.actor_critic.is_recurrent:
             generator = self.storage.reccurent_mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
         else:
-            generator = self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
+            generator = self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs, self.symmetry_func)
         for (
             obs_batch,
             critic_obs_batch,
@@ -118,17 +124,18 @@ class PPO:
             hid_states_batch,
             masks_batch,
         ) in generator:
+            mini_batch_size = old_mu_batch.size(0)  # mini batch size excluding augmentation
             self.actor_critic.act(obs_batch, masks=masks_batch, hidden_states=hid_states_batch[0])
             actions_log_prob_batch = self.actor_critic.get_actions_log_prob(actions_batch)
             value_batch = self.actor_critic.evaluate(
                 critic_obs_batch, masks=masks_batch, hidden_states=hid_states_batch[1]
             )
-            mu_batch = self.actor_critic.action_mean
-            sigma_batch = self.actor_critic.action_std
-            entropy_batch = self.actor_critic.entropy
 
             # KL
             if self.desired_kl is not None and self.schedule == "adaptive":
+                # We only use non-augmented data for KL independent of symmetry being used or not
+                mu_batch = self.actor_critic.action_mean[:mini_batch_size]
+                sigma_batch = self.actor_critic.action_std[:mini_batch_size]
                 with torch.inference_mode():
                     kl = torch.sum(
                         torch.log(sigma_batch / old_sigma_batch + 1.0e-5)
@@ -166,6 +173,19 @@ class PPO:
             else:
                 value_loss = (returns_batch - value_batch).pow(2).mean()
 
+            # Symmetry metric
+            if self.symmetry_func is not None:
+                # compute actions for original and mirrored actions
+                actions = self.actor_critic.act_inference(obs_batch.detach().clone())
+                # re-mirror actions from the mirrored observations and compute difference
+                _, actions_remirror = self.symmetry_func(actions=actions[mini_batch_size:])
+                symmetry_loss = torch.square(actions[:mini_batch_size] - actions_remirror[1].detach()).mean()
+            else:
+                symmetry_loss = torch.tensor(0.0, device=obs_batch.device)
+
+            # We don't use the augmented data for computing entropy for now but it could be worth exploring
+            # in the future.
+            entropy_batch = self.actor_critic.entropy[:mini_batch_size]
             loss = surrogate_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_batch.mean()
 
             # Gradient step
@@ -176,10 +196,12 @@ class PPO:
 
             mean_value_loss += value_loss.item()
             mean_surrogate_loss += surrogate_loss.item()
+            mean_symmetry_loss += symmetry_loss.item()
 
         num_updates = self.num_learning_epochs * self.num_mini_batches
         mean_value_loss /= num_updates
         mean_surrogate_loss /= num_updates
+        mean_symmetry_loss /= num_updates
         self.storage.clear()
 
-        return mean_value_loss, mean_surrogate_loss
+        return mean_value_loss, mean_surrogate_loss, mean_symmetry_loss
