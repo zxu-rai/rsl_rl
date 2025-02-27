@@ -10,8 +10,8 @@ from abc import ABC, abstractmethod
 class VecEnv(ABC):
     """Abstract class for vectorized environment.
 
-    The vectorized environment is a collection of environments that are synchronized. This means that
-    the same action is applied to all environments and the same observation is returned from all environments.
+    The vectorized environment is a collection of environments that are synchronized. This means all environmnents
+    advance in lockstep (wait until all environments are done to advance to the next step).
 
     All extra observations must be provided as a dictionary to "extras" in the step() method. Based on the
     configuration, the extra observations are used for different purposes. The following keys are reserved

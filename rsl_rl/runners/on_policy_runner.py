@@ -11,7 +11,7 @@ from collections import deque
 from torch.utils.tensorboard import SummaryWriter as TensorboardSummaryWriter
 
 import rsl_rl
-from rsl_rl.algorithms import PPO
+from rsl_rl.algorithms import AMP, PPO
 from rsl_rl.env import VecEnv
 from rsl_rl.modules import ActorCritic, ActorCriticRecurrent, EmpiricalNormalization
 from rsl_rl.utils import ActorCriticModelCfg, FeedForwardNetworkCfg, store_code_state
@@ -51,8 +51,13 @@ class OnPolicyRunner:
             actor_critic: ActorCritic | ActorCriticRecurrent = actor_critic_class(
                 network_config=network_config, **self.policy_cfg
             ).to(self.device)
-        alg_class = eval(self.alg_cfg.pop("class_name"))  # PPO
-        self.alg: PPO = alg_class(actor_critic, device=self.device, **self.alg_cfg)
+
+        if self.alg_cfg["class_name"] == "AMP":
+            self.alg_cfg["num_disc_obs"] = (
+                extras["observations"]["amp"].shape[1] if "amp" in extras["observations"] else num_obs
+            )
+        alg_class = eval(self.alg_cfg.pop("class_name"))
+        self.alg: PPO | AMP = alg_class(actor_critic, device=self.device, **self.alg_cfg)
         self.num_steps_per_env = self.cfg["num_steps_per_env"]
         self.save_interval = self.cfg["save_interval"]
         self.empirical_normalization = self.cfg["empirical_normalization"]
@@ -136,7 +141,7 @@ class OnPolicyRunner:
                         rewards.to(self.device),
                         dones.to(self.device),
                     )
-                    self.alg.process_env_step(rewards, dones, infos)
+                    self.alg.process_env_step(obs=obs, rewards=rewards, dones=dones, infos=infos)
 
                     if self.log_dir is not None:
                         # Book keeping

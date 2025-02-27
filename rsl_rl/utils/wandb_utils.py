@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
-import os
 import json
+import os
 import pathlib
 from dataclasses import asdict
 from torch.utils.tensorboard import SummaryWriter
@@ -33,7 +33,7 @@ class WandbSummaryWriter(SummaryWriter):
             print("`WANDB_USERNAME` is not found! WandB will request your username in the interactive mode.")
 
         wandb.init(project=project, entity=entity)
-        # check if wandb logging is active 
+        # check if wandb logging is active
         if wandb.run.name is not None:
             # Change generated name to project-number format
             wandb.run.name = project + wandb.run.name.split("-")[-1]
