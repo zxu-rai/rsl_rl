@@ -21,7 +21,7 @@ class NeptuneLogger:
         self.run["runner_cfg"] = runner_cfg
         self.run["policy_cfg"] = policy_cfg
         self.run["alg_cfg"] = alg_cfg
-        self.run["env_cfg"] = asdict(env_cfg)
+        self.run["env_cfg"] = env_cfg
 
 
 class NeptuneSummaryWriter(SummaryWriter):
