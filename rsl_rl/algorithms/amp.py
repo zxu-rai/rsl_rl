@@ -7,7 +7,7 @@ import torch.nn as nn
 import torch.optim as optim
 
 from rsl_rl.modules import ActorCritic, Discriminator, EmpiricalNormalization
-from rsl_rl.storage import ReplayBuffer, RolloutStorage
+from rsl_rl.storage import MotionDataset, ReplayBuffer, RolloutStorage
 
 
 class AMP:
@@ -20,10 +20,12 @@ class AMP:
 
     actor_critic: ActorCritic
     discriminator: Discriminator
+    amp_expert_dataset: MotionDataset
 
     def __init__(
         self,
         actor_critic,
+        amp_dataset,
         num_learning_epochs=1,
         num_mini_batches=1,
         # PPO
@@ -98,13 +100,14 @@ class AMP:
 
         # AMP Storage
         self.amp_storage = ReplayBuffer(
-            obs_dim=self.discriminator.input_dim, buffer_size=self.amp_replay_buffer_size, device=self.device
+            dim=self.discriminator.input_dim, buffer_size=self.amp_replay_buffer_size, device=self.device
         )
+        self.amp_expert_dataset = amp_dataset
 
         # Optimizers for the discriminator
         disc_params = [
             {"params": self.discriminator.trunk.parameters(), "weight_decay": 10e-4, "name": "amp_trunk"},
-            {"params": self.discriminator.linear.parameters(), "weight_decay": 10e-2, "name": "amp_head"},
+            {"params": self.discriminator.head.parameters(), "weight_decay": 10e-2, "name": "amp_head"},
         ]
         self.disc_optimizer = optim.Adam(disc_params, lr=self.disc_learning_rate)
 
@@ -119,6 +122,18 @@ class AMP:
         self.max_grad_norm = max_grad_norm
         self.use_clipped_value_loss = use_clipped_value_loss
         self.style_reward_coeff = style_reward_coeff
+
+        # symmetry
+        self.symmetry_func = None
+
+    def state_dict(self):
+        """State dictionaries defining the algorithm"""
+        return {
+            "model_state_dict": self.actor_critic.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+            "discriminator_state_dict": self.discriminator.state_dict(),
+            "disc_optimizer_state_dict": self.disc_optimizer.state_dict(),
+        }
 
     def init_storage(self, num_envs, num_transitions_per_env, actor_obs_shape, critic_obs_shape, action_shape):
         """Initialize the PPO rollout storage.
@@ -179,8 +194,10 @@ class AMP:
             infos (dict): Additional information from the environment, including 'amp' observations if available.
         """
         if "amp" in infos["observations"]:
-            self.amp_storage.add(infos["observations"]["amp"])
-            amp_obs = self.disc_normalizer(infos["observations"]["amp"])
+            # Flatten history/time dimension (stack consecutive observations)
+            amp_obs_ = torch.flatten(infos["observations"]["amp"], start_dim=1)
+            self.amp_storage.add(amp_obs_)
+            amp_obs = self.disc_normalizer(amp_obs_)
         else:
             self.amp_storage.add(obs)
             amp_obs = obs
@@ -188,10 +205,12 @@ class AMP:
         # Compute style reward according to the AMP framework
         with torch.no_grad():
             disc_score = self.discriminator(amp_obs).squeeze()
-        style_reward = torch.clamp(1 - 0.25 * torch.square(disc_score - 1), min=0)  # See reference for AMP computation
+        style_reward = torch.clamp(1 - 0.25 * torch.square(disc_score - 1), min=0)  # Project to [0, 1]
 
         # Combine environment reward and style reward
-        self.transition.rewards = rewards.clone() + self.style_reward_coeff * style_reward.clone()
+        self.transition.rewards = (
+            1.0 - self.style_reward_coeff
+        ) * rewards.clone() + self.style_reward_coeff * style_reward.clone()
         self.transition.dones = dones
 
         # Bootstrapping on time outs
@@ -199,6 +218,9 @@ class AMP:
             self.transition.rewards += self.gamma * torch.squeeze(
                 self.transition.values * infos["time_outs"].unsqueeze(1).to(self.device), 1
             )
+
+        # Add amp style reward to infos for logging purposes
+        infos["log"]["AMP/amp_reward"] = style_reward
 
         # Record the transition for PPO
         self.storage.add_transitions(self.transition)
@@ -231,7 +253,9 @@ class AMP:
         """
         mean_value_loss = 0
         mean_surrogate_loss = 0
-        mean_disc_loss = 0
+        mean_amp_expert_loss = 0
+        mean_amp_policy_loss = 0
+        mean_amp_disc_loss = 0
         mean_grad_pen_loss = 0
         mean_policy_pred = 0
         mean_expert_pred = 0
@@ -246,8 +270,7 @@ class AMP:
             self.storage.num_envs * self.storage.num_transitions_per_env // self.num_mini_batches,
         )
 
-        # TODO: Don't use same storage, need to use MotionLoader
-        amp_expert_generator = self.amp_storage.mini_batch_generator(
+        amp_expert_generator = self.amp_expert_dataset.mini_batch_generator(
             self.num_learning_epochs * self.num_mini_batches,
             self.storage.num_envs * self.storage.num_transitions_per_env // self.num_mini_batches,
         )
@@ -352,24 +375,39 @@ class AMP:
             else:
                 raise NotImplementedError
 
-            grad_pen_loss = self.discriminator.compute_grad_penalty(expert_state)
+            grad_pen_loss = self.discriminator.compute_grad_penalty(expert_state, lambda_=20)
             amp_loss = disc_loss + grad_pen_loss
 
             self.disc_optimizer.zero_grad()
             amp_loss.backward()
             self.disc_optimizer.step()
 
-            mean_disc_loss += amp_loss.item()
+            mean_amp_expert_loss += expert_loss.item()
+            mean_amp_policy_loss += policy_loss.item()
+            mean_amp_disc_loss += amp_loss.item()
             mean_grad_pen_loss += grad_pen_loss.item()
             mean_policy_pred += policy_pred.mean().item()
             mean_expert_pred += expert_pred.mean().item()
 
         num_disc_updates = self.num_learning_epochs * self.num_mini_batches
-        mean_disc_loss /= num_disc_updates
+        mean_amp_expert_loss /= num_disc_updates
+        mean_amp_policy_loss /= num_disc_updates
+        mean_amp_disc_loss /= num_disc_updates
         mean_grad_pen_loss /= num_disc_updates
         mean_policy_pred /= num_disc_updates
         mean_expert_pred /= num_disc_updates
 
+        # Clear rollout buffer for next rollout (PPO is on-policy)
         self.storage.clear()
 
-        return mean_value_loss, mean_surrogate_loss
+        # Create loss dict for logging
+        losses = {
+            "surrogate": mean_surrogate_loss,
+            "value_function": mean_surrogate_loss,
+            "amp_grad_pen": mean_grad_pen_loss,
+            "amp_disc_loss": mean_amp_disc_loss,
+            "amp_expert_loss": mean_amp_expert_loss,
+            "amp_policy_loss": mean_amp_policy_loss,
+        }
+
+        return losses

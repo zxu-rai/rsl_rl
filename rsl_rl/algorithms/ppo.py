@@ -62,6 +62,13 @@ class PPO:
         # symmetry augmentation
         self.symmetry_func = load_symmetry_function(symmetry_augmentation_func)
 
+    def state_dict(self):
+        """State dictionaries defining the algorithm"""
+        return {
+            "model_state_dict": self.actor_critic.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+        }
+
     def init_storage(self, num_envs, num_transitions_per_env, actor_obs_shape, critic_obs_shape, action_shape):
         self.storage = RolloutStorage(
             num_envs, num_transitions_per_env, actor_obs_shape, critic_obs_shape, action_shape, self.device
@@ -112,7 +119,9 @@ class PPO:
         if self.actor_critic.is_recurrent:
             generator = self.storage.reccurent_mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
         else:
-            generator = self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs, self.symmetry_func)
+            generator = self.storage.mini_batch_generator(
+                self.num_mini_batches, self.num_learning_epochs, self.symmetry_func
+            )
         for (
             obs_batch,
             critic_obs_batch,
@@ -206,4 +215,10 @@ class PPO:
         mean_symmetry_loss /= num_updates
         self.storage.clear()
 
-        return mean_value_loss, mean_surrogate_loss, mean_symmetry_loss
+        # Create loss dict for logging
+        losses = {
+            "surrogate": mean_surrogate_loss,
+            "value_function": mean_surrogate_loss,
+            "symmetry": mean_symmetry_loss,
+        }
+        return losses

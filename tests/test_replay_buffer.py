@@ -1,10 +1,9 @@
 # Copyright (c) 2025 Boston Dynamics AI Institute LLC. All rights reserved.
 
-import numpy as np
 import torch
 import unittest
 
-from rsl_rl.storage import ReplayBuffer  # Update with the actual module name
+from rsl_rl.storage import ReplayBuffer
 
 
 class TestReplayBuffer(unittest.TestCase):

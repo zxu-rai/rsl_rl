@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import os
 import statistics
 import time
@@ -14,6 +15,7 @@ import rsl_rl
 from rsl_rl.algorithms import AMP, PPO
 from rsl_rl.env import VecEnv
 from rsl_rl.modules import ActorCritic, ActorCriticRecurrent, EmpiricalNormalization
+from rsl_rl.storage import MotionDataset
 from rsl_rl.utils import ActorCriticModelCfg, FeedForwardNetworkCfg, store_code_state
 
 
@@ -36,6 +38,11 @@ class OnPolicyRunner:
             num_critic_obs = extras["observations"]["critic"].shape[1]
         else:
             num_critic_obs = num_obs
+        if "amp" in extras["observations"]:
+            # AMP Observations are stacked in time dimesnion (dim=1)
+            num_amp_obs = np.prod(list(extras["observations"]["amp"].shape[1:]))
+        else:
+            num_amp_obs = num_obs
         if actor_critic_model is not None:
             actor_critic: ActorCritic = actor_critic_class(policy_config=actor_critic_model, **self.policy_cfg).to(
                 self.device
@@ -54,11 +61,19 @@ class OnPolicyRunner:
             ).to(self.device)
 
         if self.alg_cfg["class_name"] == "AMP":
-            self.alg_cfg["num_disc_obs"] = (
-                extras["observations"]["amp"].shape[1] if "amp" in extras["observations"] else num_obs
+            self.alg_cfg["num_disc_obs"] = num_amp_obs
+            dataset_class = eval(train_cfg["dataset"].pop("class_name"))
+            dataset: MotionDataset = dataset_class(
+                cfg=train_cfg["dataset"],
+                env=self.env,
+                obs_name="amp",
+                device=self.device,
             )
-        alg_class = eval(self.alg_cfg.pop("class_name"))
-        self.alg: PPO | AMP = alg_class(actor_critic, device=self.device, **self.alg_cfg)
+            alg_class = eval(self.alg_cfg.pop("class_name"))
+            self.alg: AMP = alg_class(actor_critic, dataset, device=self.device, **self.alg_cfg)
+        else:
+            alg_class = eval(self.alg_cfg.pop("class_name"))
+            self.alg: PPO = alg_class(actor_critic, device=self.device, **self.alg_cfg)
         self.num_steps_per_env = self.cfg["num_steps_per_env"]
         self.save_interval = self.cfg["save_interval"]
         self.empirical_normalization = self.cfg["empirical_normalization"]
@@ -167,7 +182,7 @@ class OnPolicyRunner:
                 start = stop
                 self.alg.compute_returns(critic_obs)
 
-            mean_value_loss, mean_surrogate_loss, mean_symmetry_loss = self.alg.update()
+            loss_dict = self.alg.update()
             stop = time.time()
             learn_time = stop - start
             self.current_learning_iteration = it
@@ -219,8 +234,9 @@ class OnPolicyRunner:
         mean_std = self.alg.actor_critic.std.mean()
         fps = int(self.num_steps_per_env * self.env.num_envs / (locs["collection_time"] + locs["learn_time"]))
 
-        self.writer.add_scalar("Loss/value_function", locs["mean_value_loss"], locs["it"])
-        self.writer.add_scalar("Loss/surrogate", locs["mean_surrogate_loss"], locs["it"])
+        for key, value in locs["loss_dict"].items():
+            self.writer.add_scalar(f"Loss/{key}", value, locs["it"])
+
         self.writer.add_scalar("Loss/learning_rate", self.alg.learning_rate, locs["it"])
         self.writer.add_scalar("Policy/mean_noise_std", mean_std.item(), locs["it"])
         self.writer.add_scalar("Perf/total_fps", fps, locs["it"])
@@ -234,8 +250,6 @@ class OnPolicyRunner:
                 self.writer.add_scalar(
                     "Train/mean_episode_length/time", statistics.mean(locs["lenbuffer"]), self.tot_time
                 )
-        if self.alg.symmetry_func is not None:
-            self.writer.add_scalar("Loss/symmetry", locs["mean_symmetry_loss"], locs["it"])
 
         # Video recording for wandb
         if self.logger_type == "wandb":
@@ -249,8 +263,6 @@ class OnPolicyRunner:
                 f"""{str.center(width, ' ')}\n\n"""
                 f"""{'Computation:':>{pad}} {fps:.0f} steps/s (collection: {locs[
                             'collection_time']:.3f}s, learning {locs['learn_time']:.3f}s)\n"""
-                f"""{'Value function loss:':>{pad}} {locs['mean_value_loss']:.4f}\n"""
-                f"""{'Surrogate loss:':>{pad}} {locs['mean_surrogate_loss']:.4f}\n"""
                 f"""{'Mean action noise std:':>{pad}} {mean_std.item():.2f}\n"""
                 f"""{'Mean reward:':>{pad}} {statistics.mean(locs['rewbuffer']):.2f}\n"""
                 f"""{'Mean episode length:':>{pad}} {statistics.mean(locs['lenbuffer']):.2f}\n"""
@@ -263,17 +275,13 @@ class OnPolicyRunner:
                 f"""{str.center(width, ' ')}\n\n"""
                 f"""{'Computation:':>{pad}} {fps:.0f} steps/s (collection: {locs[
                             'collection_time']:.3f}s, learning {locs['learn_time']:.3f}s)\n"""
-                f"""{'Value function loss:':>{pad}} {locs['mean_value_loss']:.4f}\n"""
-                f"""{'Surrogate loss:':>{pad}} {locs['mean_surrogate_loss']:.4f}\n"""
                 f"""{'Mean action noise std:':>{pad}} {mean_std.item():.2f}\n"""
             )
             #   f"""{'Mean reward/step:':>{pad}} {locs['mean_reward']:.2f}\n"""
             #   f"""{'Mean episode length/episode:':>{pad}} {locs['mean_trajectory_length']:.2f}\n""")
 
         if self.alg.symmetry_func is not None:
-            log_string += (
-                f"""{'Symmetry loss:':>{pad}} {locs['mean_symmetry_loss']:.4f}\n"""
-            )
+            log_string += f"""{'Symmetry loss:':>{pad}} {locs['mean_symmetry_loss']:.4f}\n"""
 
         log_string += ep_string
         log_string += (
@@ -288,8 +296,7 @@ class OnPolicyRunner:
 
     def save(self, path, infos=None):
         saved_dict = {
-            "model_state_dict": self.alg.actor_critic.state_dict(),
-            "optimizer_state_dict": self.alg.optimizer.state_dict(),
+            **self.alg.state_dict(),
             "iter": self.current_learning_iteration,
             "infos": infos,
         }

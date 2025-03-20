@@ -3,12 +3,11 @@
 
 from __future__ import annotations
 
-from typing import Callable
-
 import git
 import os
 import pathlib
 import torch
+from typing import Callable
 
 
 def split_and_pad_trajectories(tensor, dones):
