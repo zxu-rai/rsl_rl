@@ -41,6 +41,10 @@ class Discriminator(nn.Module):
         self.trunk.train()
         self.head.train()
 
+        disc_param_count = sum(p.numel() for p in self.parameters() if p.requires_grad)
+        print(f"Discriminator network:\n{self}")
+        print(f"Number of learnable parameters: {disc_param_count:,}\n")
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Perform a forward pass through the discriminator.
 

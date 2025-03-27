@@ -280,9 +280,6 @@ class OnPolicyRunner:
             #   f"""{'Mean reward/step:':>{pad}} {locs['mean_reward']:.2f}\n"""
             #   f"""{'Mean episode length/episode:':>{pad}} {locs['mean_trajectory_length']:.2f}\n""")
 
-        if self.alg.symmetry_func is not None:
-            log_string += f"""{'Symmetry loss:':>{pad}} {locs['mean_symmetry_loss']:.4f}\n"""
-
         log_string += ep_string
         log_string += (
             f"""{'-' * width}\n"""

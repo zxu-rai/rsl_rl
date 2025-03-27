@@ -146,8 +146,15 @@ class ActorCritic(nn.Module):
                     critic_layers.append(activation)
             self.critic = nn.Sequential(*critic_layers)
 
-        print(f"Actor MLP: {self.actor}")
-        print(f"Critic MLP: {self.critic}")
+        # Print actor and critic networks and their parameter counts (comma formatted)
+        actor_param_count = self._count_parameters(self.actor)
+        critic_param_count = self._count_parameters(self.critic)
+
+        print(f"Actor network:\n{self.actor}")
+        print(f"Number of learnable parameters: {actor_param_count:,}\n")
+
+        print(f"Critic network:\n{self.critic}")
+        print(f"Number of learnable parameters: {critic_param_count:,}\n")
 
         # Action noise
         self.std = nn.Parameter(init_noise_std * torch.ones(num_actions))
@@ -158,6 +165,11 @@ class ActorCritic(nn.Module):
         # seems that we get better performance without init
         # self.init_memory_weights(self.memory_a, 0.001, 0.)
         # self.init_memory_weights(self.memory_c, 0.001, 0.)
+
+    @staticmethod
+    def _count_parameters(model: nn.Module) -> int:
+        """Counts the number of learnable parameters in a model."""
+        return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
     @staticmethod
     # not used at the moment
