@@ -10,6 +10,7 @@ import time
 import torch
 from collections import deque
 from torch.utils.tensorboard import SummaryWriter as TensorboardSummaryWriter
+from typing import Callable
 
 import rsl_rl
 from rsl_rl.algorithms import AMP, PPO
@@ -23,7 +24,13 @@ class OnPolicyRunner:
     """On-policy runner for training and evaluation."""
 
     def __init__(
-        self, env: VecEnv, train_cfg, actor_critic_model: ActorCriticModelCfg | None = None, log_dir=None, device="cpu"
+        self,
+        env: VecEnv,
+        train_cfg,
+        actor_critic_model: ActorCriticModelCfg | None = None,
+        log_dir: None = None,
+        device="cpu",
+        export_dir: str = "",
     ):
         self.cfg = train_cfg
         self.alg_cfg = train_cfg["algorithm"]
@@ -31,6 +38,7 @@ class OnPolicyRunner:
         self.device = device
         self.env = env
         self.env_cfg_dict = self.env.cfg.to_dict()
+        self.post_save_callback = None
         actor_critic_class = eval(self.policy_cfg.pop("class_name"))  # ActorCritic / ActorCriticRecurrent
         obs, extras = self.env.get_observations()
         num_obs = obs.shape[1]
@@ -39,7 +47,7 @@ class OnPolicyRunner:
         else:
             num_critic_obs = num_obs
         if "amp" in extras["observations"]:
-            # AMP Observations are stacked in time dimesnion (dim=1)
+            # AMP Observations are stacked in time dimension (dim=1)
             num_amp_obs = np.prod(list(extras["observations"]["amp"].shape[1:]))
         else:
             num_amp_obs = num_obs
@@ -94,6 +102,7 @@ class OnPolicyRunner:
 
         # Log
         self.log_dir = log_dir
+        self.export_dir = export_dir
         self.writer = None
         self.tot_timesteps = 0
         self.tot_time = 0
@@ -117,6 +126,8 @@ class OnPolicyRunner:
 
                 self.writer = WandbSummaryWriter(log_dir=self.log_dir, flush_secs=10, cfg=self.cfg)
                 self.writer.log_config(self.env_cfg_dict, self.cfg, self.alg_cfg, self.policy_cfg)
+                self.env_cfg_dict["deployment_metadata"] = {}
+                self.env_cfg_dict["deployment_metadata"]["wandb_run"] = self.writer.wandb_run_id
             elif self.logger_type == "tensorboard":
                 self.writer = TensorboardSummaryWriter(log_dir=self.log_dir, flush_secs=10)
             else:
@@ -306,6 +317,18 @@ class OnPolicyRunner:
         if self.logger_type in ["neptune", "wandb"]:
             self.writer.save_model(path, self.current_learning_iteration)
 
+        # Export policy if a conversion callback is provided
+        if self.post_save_callback is not None:
+            self.env_cfg_dict["deployment_metadata"]["model_name"] = f"model_{self.current_learning_iteration}.pt"
+            self.post_save_callback(
+                self.env.unwrapped,
+                self.alg.actor_critic,
+                self.obs_normalizer,
+                self.export_dir,
+                self.exported_onnx_filename,
+                self.env_cfg_dict,
+            )
+
     def load(self, path, load_optimizer=True):
         loaded_dict = torch.load(path)
         self.alg.actor_critic.load_state_dict(loaded_dict["model_state_dict"])
@@ -342,3 +365,18 @@ class OnPolicyRunner:
 
     def add_git_repo_to_log(self, repo_file_path):
         self.git_status_repos.append(repo_file_path)
+
+    def register_post_save_callback(
+        self,
+        post_save_callback: Callable[[object, ActorCritic, EmpiricalNormalization, str, str, dict | None], None],
+        exported_onnx_filename: str = "policy.onnx",
+    ):
+        """
+        Register callback function to convert policy torch files to ONNX. If this function is registered, then the callback will be triggered every time the policy is saved.
+        Args:
+            post_save_callback: A function that converts a trained policy to ONNX format.
+            It should accept (env, actor_critic, normalizer, export_model_dir, file_name) and optionally env_cfg as its arguments.
+            exported_onnx_filename: File name of the converted onnx policy.
+        """
+        self.exported_onnx_filename = exported_onnx_filename
+        self.post_save_callback = post_save_callback

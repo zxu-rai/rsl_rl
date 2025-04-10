@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-from dataclasses import asdict
 from torch.utils.tensorboard import SummaryWriter
 
 try:
@@ -32,14 +31,15 @@ class WandbSummaryWriter(SummaryWriter):
             entity = None
             print("`WANDB_USERNAME` is not found! WandB will request your username in the interactive mode.")
 
-        wandb.init(project=project, entity=entity)
+        run = wandb.init(project=project, entity=entity)
         # check if wandb logging is active
         if wandb.run.name is not None:
             # Change generated name to project-number format
             wandb.run.name = project + wandb.run.name.split("-")[-1]
             with open(os.path.join(log_dir, "wandb_info.json"), "w") as f:
                 json.dump({"wandb_run_id": wandb.run.id, "wandb_run_name": wandb.run.name}, f)
-
+        self.wandb_run_id = f"{run.entity}/{run.project}/{run.id}"
+        
         self.name_map = {
             "Train/mean_reward/time": "Train/mean_reward_time",
             "Train/mean_episode_length/time": "Train/mean_episode_length_time",
