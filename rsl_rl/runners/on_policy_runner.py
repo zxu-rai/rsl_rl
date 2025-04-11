@@ -115,7 +115,7 @@ class OnPolicyRunner:
             # Launch either Tensorboard or Neptune & Tensorboard summary writer(s), default: Tensorboard.
             self.logger_type = self.cfg.get("logger", "tensorboard")
             self.logger_type = self.logger_type.lower()
-
+            self.env_cfg_dict["deployment_metadata"] = {}
             if self.logger_type == "neptune":
                 from rsl_rl.utils.neptune_utils import NeptuneSummaryWriter
 
@@ -126,7 +126,6 @@ class OnPolicyRunner:
 
                 self.writer = WandbSummaryWriter(log_dir=self.log_dir, flush_secs=10, cfg=self.cfg)
                 self.writer.log_config(self.env_cfg_dict, self.cfg, self.alg_cfg, self.policy_cfg)
-                self.env_cfg_dict["deployment_metadata"] = {}
                 self.env_cfg_dict["deployment_metadata"]["wandb_run"] = self.writer.wandb_run_id
             elif self.logger_type == "tensorboard":
                 self.writer = TensorboardSummaryWriter(log_dir=self.log_dir, flush_secs=10)
