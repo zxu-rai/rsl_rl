@@ -49,6 +49,12 @@ class EmpiricalNormalization(nn.Module):
         if self.training:
             self.update(x)
         return (x - self._mean) / (self._std + self.eps)
+    
+    def load_state_dict(self, state_dict, strict = True, assign = False):
+        if '_count' not in state_dict:
+            state_dict["_count"] = torch.zeros(1).unsqueeze(0)
+            
+        return super().load_state_dict(state_dict, strict, assign)
 
     @torch.jit.unused
     def update(self, x):
