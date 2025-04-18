@@ -218,7 +218,7 @@ class PPO:
         # Create loss dict for logging
         losses = {
             "surrogate": mean_surrogate_loss,
-            "value_function": mean_surrogate_loss,
+            "value_function": mean_value_loss,
             "symmetry": mean_symmetry_loss,
         }
         return losses
