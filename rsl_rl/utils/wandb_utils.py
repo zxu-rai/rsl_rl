@@ -21,7 +21,7 @@ class WandbSummaryWriter(SummaryWriter):
         super().__init__(log_dir=log_dir, flush_secs=flush_secs)
 
         try:
-            project = cfg["wandb_project"]
+            project = os.getenv("WANDB_PROJECT", cfg["wandb_project"])
         except KeyError:
             raise KeyError("Please specify wandb_project in the runner config, e.g. legged_gym.")
 
@@ -35,7 +35,10 @@ class WandbSummaryWriter(SummaryWriter):
         # check if wandb logging is active
         if wandb.run.name is not None:
             # Change generated name to project-number format
-            wandb.run.name = project + wandb.run.name.split("-")[-1]
+            try:
+                wandb.run.name = cfg["wandb_project"] + wandb.run.name.split("-")[-1]
+            except KeyError:
+                raise KeyError("Please specify wandb_project in the runner config, e.g. legged_gym.")
             with open(os.path.join(log_dir, "wandb_info.json"), "w") as f:
                 json.dump({"wandb_run_id": wandb.run.id, "wandb_run_name": wandb.run.name}, f)
         self.wandb_run_id = f"{run.entity}/{run.project}/{run.id}"
