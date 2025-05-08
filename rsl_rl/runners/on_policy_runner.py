@@ -201,13 +201,15 @@ class OnPolicyRunner:
             if it % self.save_interval == 0:
                 self.save(os.path.join(self.log_dir, f"model_{it}.pt"))
             ep_infos.clear()
-            if it == start_iter and self.cfg.get("store_code_state", True):
-                # obtain all the diff files
-                git_file_paths = store_code_state(self.log_dir, self.git_status_repos)
-                # add another diff to log
+            if it == start_iter:
+                git_file_paths = []
+                # This is specifically for jobs launched through Orion
                 if os.getenv("GIT_DIFF_PATH") is not None:
                     git_diff_path = os.getenv("GIT_DIFF_PATH")
                     git_file_paths.append(git_diff_path)
+                elif self.cfg.get("store_code_state", True):
+                    # obtain all the diff files
+                    git_file_paths.extend(store_code_state(self.log_dir, self.git_status_repos))
                 # if possible store them to wandb
                 if self.logger_type in ["wandb", "neptune"] and git_file_paths:
                     for path in git_file_paths:
