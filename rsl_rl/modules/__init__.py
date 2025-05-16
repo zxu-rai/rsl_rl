@@ -9,5 +9,6 @@ from .actor_critic import ActorCritic
 from .actor_critic_recurrent import ActorCriticRecurrent
 from .discriminator import Discriminator
 from .normalizer import EmpiricalNormalization
+from .student_teacher import StudentTeacher
 
-__all__ = ["ActorCritic", "ActorCriticRecurrent", "Discriminator"]
+__all__ = ["ActorCritic", "ActorCriticRecurrent", "Discriminator", "EmpiricalNormalization", "StudentTeacher"]

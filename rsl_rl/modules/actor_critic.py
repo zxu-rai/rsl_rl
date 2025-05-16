@@ -216,6 +216,12 @@ class ActorCritic(nn.Module):
         value = self.critic(critic_observations)
         return value
 
+    def load_state_dict(self, state_dict, strict=True):
+        """Load the parameters of the actor-critic model"""
+
+        super().load_state_dict(state_dict, strict=strict)
+        return True
+
 
 def get_activation(act_name):
     if act_name == "elu":

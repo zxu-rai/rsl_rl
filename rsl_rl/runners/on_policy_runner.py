@@ -13,9 +13,9 @@ from torch.utils.tensorboard import SummaryWriter as TensorboardSummaryWriter
 from typing import Callable
 
 import rsl_rl
-from rsl_rl.algorithms import AMP, PPO
+from rsl_rl.algorithms import AMP, PPO, Distillation
 from rsl_rl.env import VecEnv
-from rsl_rl.modules import ActorCritic, ActorCriticRecurrent, EmpiricalNormalization
+from rsl_rl.modules import ActorCritic, ActorCriticRecurrent, EmpiricalNormalization, StudentTeacher
 from rsl_rl.storage import MotionDataset
 from rsl_rl.utils import ActorCriticModelCfg, FeedForwardNetworkCfg, store_code_state
 
@@ -37,36 +37,63 @@ class OnPolicyRunner:
         self.policy_cfg = train_cfg["policy"]
         self.device = device
         self.env = env
+
+        # resolve training type depending on the algorithm
+        if self.alg_cfg["class_name"] in ["PPO", "AMP"]:
+            self.training_type = "rl"
+        elif self.alg_cfg["class_name"] in ["Distillation"]:
+            self.training_type = "distillation"
+        else:
+            raise ValueError(f"Training type not found for algorithm {self.alg_cfg['class_name']}")
+
         self.env_cfg_dict = self.env.cfg.to_dict()
         self.post_save_callback = None
-        actor_critic_class = eval(self.policy_cfg.pop("class_name"))  # ActorCritic / ActorCriticRecurrent
+        # ActorCritic / ActorCriticRecurrent / StudentTeacher
+        actor_critic_class = eval(self.policy_cfg.pop("class_name"))
         obs, extras = self.env.get_observations()
         num_obs = obs.shape[1]
-        if "critic" in extras["observations"]:
+
+        if self.training_type == "distillation":
+            if "teacher" not in extras["observations"]:
+                raise ValueError("ObsGroup `teacher` must be defined for distillation algorithm")
+            self.privileged_obs_type = "teacher"
+            num_critic_obs = extras["observations"]["teacher"].shape[1]
+        elif "critic" in extras["observations"]:
+            self.privileged_obs_type = "critic"
             num_critic_obs = extras["observations"]["critic"].shape[1]
         else:
+            self.privileged_obs_type = None
             num_critic_obs = num_obs
+
         if "amp" in extras["observations"]:
             # AMP Observations are stacked in time dimension (dim=1)
             num_amp_obs = np.prod(list(extras["observations"]["amp"].shape[1:]))
         else:
             num_amp_obs = num_obs
+
         if actor_critic_model is not None:
             actor_critic: ActorCritic = actor_critic_class(policy_config=actor_critic_model, **self.policy_cfg).to(
                 self.device
             )
         else:
-            network_config = FeedForwardNetworkCfg(
-                num_actor_obs=num_obs,
-                num_critic_obs=num_critic_obs,
-                num_actions=self.env.num_actions,
-                actor_hidden_dims=self.policy_cfg.get("actor_hidden_dims", [256, 256, 256]),
-                critic_hidden_dims=self.policy_cfg.get("critic_hidden_dims", [256, 256, 256]),
-                activation=self.policy_cfg.get("activation", "elu"),
-            )
-            actor_critic: ActorCritic | ActorCriticRecurrent = actor_critic_class(
-                network_config=network_config, **self.policy_cfg
-            ).to(self.device)
+            if actor_critic_class in [ActorCritic, ActorCriticRecurrent]:
+                network_config = FeedForwardNetworkCfg(
+                    num_actor_obs=num_obs,
+                    num_critic_obs=num_critic_obs,
+                    num_actions=self.env.num_actions,
+                    actor_hidden_dims=self.policy_cfg.get("actor_hidden_dims", [256, 256, 256]),
+                    critic_hidden_dims=self.policy_cfg.get("critic_hidden_dims", [256, 256, 256]), activation=self.policy_cfg.get("activation", "elu"),
+                )
+                actor_critic: ActorCritic | ActorCriticRecurrent = actor_critic_class(
+                    network_config=network_config, **self.policy_cfg
+                ).to(self.device)
+            elif actor_critic_class in [StudentTeacher]:
+                actor_critic: StudentTeacher = StudentTeacher(
+                    num_student_obs=num_obs,
+                    num_teacher_obs=num_critic_obs,
+                    num_actions=self.env.num_actions,
+                    **self.policy_cfg
+                )
 
         if self.alg_cfg["class_name"] == "AMP":
             self.alg_cfg["num_disc_obs"] = num_amp_obs
@@ -79,6 +106,9 @@ class OnPolicyRunner:
             )
             alg_class = eval(self.alg_cfg.pop("class_name"))
             self.alg: AMP = alg_class(actor_critic, dataset, device=self.device, **self.alg_cfg)
+        elif self.alg_cfg["class_name"] == "Distillation":
+            alg_class = eval(self.alg_cfg.pop("class_name"))
+            self.alg: Distillation = alg_class(actor_critic, device=self.device, **self.alg_cfg)
         else:
             alg_class = eval(self.alg_cfg.pop("class_name"))
             self.alg: PPO = alg_class(actor_critic, device=self.device, **self.alg_cfg)
@@ -132,12 +162,16 @@ class OnPolicyRunner:
             else:
                 raise AssertionError("logger type not found")
 
+        # check if teacher is loaded
+        if self.training_type == "distillation" and not self.alg.actor_critic.loaded_teacher:
+            raise ValueError("Teacher model parameters not loaded. Please doad a teacher model to distill.")
+
         if init_at_random_ep_len:
             self.env.episode_length_buf = torch.randint_like(
                 self.env.episode_length_buf, high=int(self.env.max_episode_length)
             )
         obs, extras = self.env.get_observations()
-        critic_obs = extras["observations"].get("critic", obs)
+        critic_obs = extras["observations"].get(self.privileged_obs_type, obs)
         obs, critic_obs = obs.to(self.device), critic_obs.to(self.device)
         self.train_mode()  # switch to train mode (for dropout for example)
 
@@ -157,8 +191,8 @@ class OnPolicyRunner:
                     actions = self.alg.act(obs, critic_obs)
                     obs, rewards, dones, infos = self.env.step(actions)
                     obs = self.obs_normalizer(obs)
-                    if "critic" in infos["observations"]:
-                        critic_obs = self.critic_obs_normalizer(infos["observations"]["critic"])
+                    if self.privileged_obs_type is not None:
+                        critic_obs = self.critic_obs_normalizer(infos["observations"][self.privileged_obs_type])
                     else:
                         critic_obs = obs
                     obs, critic_obs, rewards, dones = (
@@ -190,7 +224,9 @@ class OnPolicyRunner:
 
                 # Learning step
                 start = stop
-                self.alg.compute_returns(critic_obs)
+
+                if self.training_type == "rl":
+                    self.alg.compute_returns(critic_obs)
 
             loss_dict = self.alg.update()
             stop = time.time()
@@ -332,13 +368,20 @@ class OnPolicyRunner:
 
     def load(self, path, load_optimizer=True):
         loaded_dict = torch.load(path)
-        self.alg.actor_critic.load_state_dict(loaded_dict["model_state_dict"])
+        resumed_training = self.alg.actor_critic.load_state_dict(loaded_dict["model_state_dict"])
         if self.empirical_normalization:
-            self.obs_normalizer.load_state_dict(loaded_dict["obs_norm_state_dict"])
-            self.critic_obs_normalizer.load_state_dict(loaded_dict["critic_obs_norm_state_dict"])
-        if load_optimizer:
+            if resumed_training:
+                self.obs_normalizer.load_state_dict(loaded_dict["obs_norm_state_dict"])
+                self.critic_obs_normalizer.load_state_dict(loaded_dict["critic_obs_norm_state_dict"])
+            else:
+                teacher_obs_norm_state_dict = loaded_dict["obs_norm_state_dict"]
+                # Set the count value to the max so the parameters stay fixed.
+                teacher_obs_norm_state_dict["_count"] = torch.tensor([[1.0e8]])
+                self.critic_obs_normalizer.load_state_dict(teacher_obs_norm_state_dict)
+        if load_optimizer and resumed_training:
             self.alg.optimizer.load_state_dict(loaded_dict["optimizer_state_dict"])
-        self.current_learning_iteration = loaded_dict["iter"]
+        if resumed_training:
+            self.current_learning_iteration = loaded_dict["iter"]
         return loaded_dict["infos"]
 
     def get_inference_policy(self, device=None):
