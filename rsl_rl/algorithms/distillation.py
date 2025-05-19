@@ -53,10 +53,10 @@ class Distillation:
 
     def init_storage(self, num_envs, num_transitions_per_env, student_obs_shape, teacher_obs_shape, actions_shape):
         # create rollout storage
-        if num_transitions_per_env > self.gradient_length:
+        if self.gradient_length > num_transitions_per_env and self.actor_critic.is_recurrent:
             raise ValueError(
-                "The number of transitions/steps per env should not exceed gradient_length. Num Transitions:"
-                f" {num_transitions_per_env}, Gradient Length: {self.gradient_length}"
+                "gradient_length should not exceed the number of transitions/steps per env."
+                f"Gradient Length: {self.gradient_length}, Num Transitions: {num_transitions_per_env}"
             )
         self.storage = RolloutStorage(
             num_envs,
