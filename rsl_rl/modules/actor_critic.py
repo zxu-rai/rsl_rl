@@ -19,6 +19,7 @@ class ActorCritic(nn.Module):
         policy_config: ActorCriticModelCfg | None = None,
         network_config: FeedForwardNetworkCfg | None = None,
         init_noise_std=1.0,
+        use_log_std: bool = False,
         **kwargs,
     ):
         """
@@ -157,7 +158,12 @@ class ActorCritic(nn.Module):
         print(f"Number of learnable parameters: {critic_param_count:,}\n")
 
         # Action noise
-        self.std = nn.Parameter(init_noise_std * torch.ones(num_actions))
+        self.use_log_std = use_log_std
+        if self.use_log_std:
+            self._log_std = nn.Parameter(torch.log(init_noise_std * torch.ones(num_actions)))
+        else:
+            self._std = nn.Parameter(init_noise_std * torch.ones(num_actions))
+
         self.distribution = None
         # disable args validation for speedup
         Normal.set_default_validate_args = False
@@ -199,7 +205,11 @@ class ActorCritic(nn.Module):
 
     def update_distribution(self, observations):
         mean = self.actor(observations)
-        self.distribution = Normal(mean, mean * 0.0 + self.std)
+        if self.use_log_std:
+            std = torch.exp(self._log_std).expand_as(mean)
+        else:
+            std = self._std.expand_as(mean)
+        self.distribution = Normal(mean, std)
 
     def act(self, observations, **kwargs):
         self.update_distribution(observations)
