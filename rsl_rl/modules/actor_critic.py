@@ -228,6 +228,13 @@ class ActorCritic(nn.Module):
 
     def load_state_dict(self, state_dict, strict=True):
         """Load the parameters of the actor-critic model"""
+        # Backward compatibility for policies trained before log std was available
+        if "std" in state_dict:
+            if self.use_log_std:  # This value should be false for any policy containing `std`
+                self._std = nn.Parameter(torch.ones_like(self._log_std))
+                del self._log_std
+                self.use_log_std = False
+            state_dict["_std"] = state_dict.pop("std")
 
         super().load_state_dict(state_dict, strict=strict)
         return True
