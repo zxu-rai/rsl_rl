@@ -116,8 +116,24 @@ class OnPolicyRunner:
         self.save_interval = self.cfg["save_interval"]
         self.empirical_normalization = self.cfg["empirical_normalization"]
         if self.empirical_normalization:
-            self.obs_normalizer = EmpiricalNormalization(shape=[num_obs], until=1.0e8).to(self.device)
-            self.critic_obs_normalizer = EmpiricalNormalization(shape=[num_critic_obs], until=1.0e8).to(self.device)
+            actor_exclude_ids = self._get_exclude_ids(
+                obs_group_name="policy",
+                obs_to_skip=self.cfg.get("actor_exclude_obs_norm")
+            )
+            self.obs_normalizer = EmpiricalNormalization(
+                shape=[num_obs],
+                exclude_ids=actor_exclude_ids,
+                until=1.0e8,
+            ).to(self.device)
+            critic_exclude_ids = self._get_exclude_ids(
+                obs_group_name="critic",
+                obs_to_skip=self.cfg.get("critic_exclude_obs_norm")
+            )
+            self.critic_obs_normalizer = EmpiricalNormalization(
+                shape=[num_critic_obs],
+                exclude_ids=critic_exclude_ids,
+                until=1.0e8,
+            ).to(self.device)
         else:
             self.obs_normalizer = torch.nn.Identity()  # no normalization
             self.critic_obs_normalizer = torch.nn.Identity()  # no normalization
@@ -138,6 +154,24 @@ class OnPolicyRunner:
         self.tot_time = 0
         self.current_learning_iteration = 0
         self.git_status_repos = [rsl_rl.__file__]
+
+    def _get_exclude_ids(self, obs_group_name: str, obs_to_skip: list[str] | None) -> list[int] | None:
+        if obs_to_skip is None:
+            return None
+        # Get all ObsTerm names (ordered) and their lengths
+        obs_manager = self.env.unwrapped.observation_manager
+        obs_lengths = {x: y[0] for x, y in zip(obs_manager._group_obs_term_names[obs_group_name], obs_manager.group_obs_term_dim[obs_group_name])}
+        if not set(obs_to_skip).issubset(obs_lengths):
+            raise ValueError(f"Provided Obs Terms {set(obs_to_skip).difference(obs_lengths)} that do not exist in ObsGroup '{obs_group_name}' to exclude from normalization")
+
+        curr_ind = 0
+        exclude_ids = []
+        for obs_name, obs_length in obs_lengths.items():
+            if obs_name in obs_to_skip:
+                exclude_ids.extend(list(range(curr_ind, curr_ind + obs_length)))
+            curr_ind += obs_length
+        return exclude_ids
+
 
     def learn(self, num_learning_iterations: int, init_at_random_ep_len: bool = False):
         # initialize writer
