@@ -335,7 +335,7 @@ class OnPolicyRunner:
 
         # Video recording for wandb
         if self.logger_type == "wandb":
-            self.writer.update_video_files(log_name="Video", fps=30)
+            self.writer.update_video_files(log_name="Video", fps=int(1.0 / self.env.unwrapped.step_dt))
 
         str = f" \033[1m Learning iteration {locs['it']}/{locs['tot_iter']} \033[0m "
 
