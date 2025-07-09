@@ -36,7 +36,11 @@ class WandbSummaryWriter(SummaryWriter):
         if wandb.run.name is not None:
             # Change generated name to project-number format
             try:
-                wandb.run.name = cfg["wandb_project"] + wandb.run.name.split("-")[-1]
+                wandb_tag = os.getenv("WANDB_TAGS", None)
+                if wandb_tag in ["before-change", "after-change"]:
+                    wandb.run.name = cfg["wandb_project"] + "-" + wandb_tag + "-" + wandb.run.name.split("-")[-1]
+                else:
+                    wandb.run.name = cfg["wandb_project"] + wandb.run.name.split("-")[-1]
             except KeyError:
                 raise KeyError("Please specify wandb_project in the runner config, e.g. legged_gym.")
             with open(os.path.join(log_dir, "wandb_info.json"), "w") as f:
