@@ -20,29 +20,65 @@ class WandbSummaryWriter(SummaryWriter):
     def __init__(self, log_dir: str, flush_secs: int, cfg):
         super().__init__(log_dir=log_dir, flush_secs=flush_secs)
 
-        try:
-            project = os.getenv("WANDB_PROJECT", cfg["wandb_project"])
-        except KeyError:
-            raise KeyError("Please specify wandb_project in the runner config, e.g. legged_gym.")
+        # Project
+        # 1. Try using WANDB_PROJECT env var
+        # 2. Try using cfg["wandb_project"]
+        # 3. Error out
+        project = os.getenv("WANDB_PROJECT", default=None)
+        if project is None or len(project) == 0:
+            project = cfg.get("wandb_project", None)
+        if project is None or len(project) == 0:
+            raise ValueError("Please specify wandb_project in the runner config, e.g. legged_gym.")
 
-        try:
-            entity = os.environ["WANDB_USERNAME"]
-        except KeyError:
-            entity = None
+        # Entity
+        # 1. Try using WANDB_USERNAME env var
+        # 2. Use None
+        entity = os.getenv("WANDB_USERNAME", default=None)
+        if entity is None or len(entity) == 0:
             print("`WANDB_USERNAME` is not found! WandB will request your username in the interactive mode.")
 
-        run = wandb.init(project=project, entity=entity)
+        # Group
+        # 1. Try using WANDB_GROUP env var
+        # 2. Try using cfg["wandb_group"]
+        # 3. Use None
+        group = os.getenv("WANDB_GROUP", default=None)
+        if group is None or len(group) == 0:
+            group = cfg.get("wandb_group", None)
+        if group is None or len(group) == 0:
+            print("wandb_group is not set, not using group")
+
+        # Name
+        # 1. Try using cfg["run_name"]
+        # 2. Use None, then update run name after
+        name = cfg.get("run_name", None)
+        if name is None or len(name) == 0:
+            print("run_name is not set, using default run name")
+
+        run = wandb.init(project=project, entity=entity, group=group, name=name)
+
         # check if wandb logging is active
         if wandb.run.name is not None:
-            # Change generated name to project-number format
-            try:
-                wandb_tag = os.getenv("WANDB_TAGS", None)
+            wandb_tag = os.getenv("WANDB_TAGS", None)
+
+            # Update run name if not set earlier
+            if name is None:
+                # Change generated name to project-number format
+                # Expects default name to look like XXXX-120
+                # Change to <project>-120
+                run_number = wandb.run.name.split("-")[-1]
+
                 if wandb_tag in ["before-change", "after-change"]:
-                    wandb.run.name = cfg["wandb_project"] + "-" + wandb_tag + "-" + wandb.run.name.split("-")[-1]
+                    wandb.run.name = project + "-" + wandb_tag + "-" + run_number
                 else:
-                    wandb.run.name = cfg["wandb_project"] + wandb.run.name.split("-")[-1]
-            except KeyError:
-                raise KeyError("Please specify wandb_project in the runner config, e.g. legged_gym.")
+                    wandb.run.name = project + run_number
+
+            # Run name already set
+            else:
+                # Only update if wandb_tag set
+                if wandb_tag in ["before-change", "after-change"]:
+                    wandb.run.name = wandb.run.name + "-" + wandb_tag
+
+            # Change generated name to project-number format
             with open(os.path.join(log_dir, "wandb_info.json"), "w") as f:
                 json.dump({"wandb_run_id": wandb.run.id, "wandb_run_name": wandb.run.name}, f)
         self.wandb_run_id = f"{run.entity}/{run.project}/{run.id}"
