@@ -61,7 +61,7 @@ class WandbSummaryWriter(SummaryWriter):
             wandb_tag = os.getenv("WANDB_TAGS", None)
 
             # Update run name if not set earlier
-            if name is None:
+            if name is None or len(name) == 0:
                 # Change generated name to project-number format
                 # Expects default name to look like XXXX-120
                 # Change to <project>-120
