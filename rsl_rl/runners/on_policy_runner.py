@@ -393,7 +393,7 @@ class OnPolicyRunner:
             self.env_cfg_dict["deployment_metadata"]["model_name"] = f"model_{self.current_learning_iteration}.pt"
             self.post_save_callback(
                 self.env.unwrapped,
-                self.alg.actor_critic,
+                self.alg.actor_critic.actor,
                 self.obs_normalizer,
                 self.export_dir,
                 self.exported_onnx_filename,
